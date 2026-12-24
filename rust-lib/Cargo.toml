@@ -1,0 +1,23 @@
+[package]
+name = "game_audio_module"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Basecamp core module: sound output for QML game players (miniaudio device, a small mixer)"
+build = "build.rs"
+
+# Standalone crate for logos-module-builder; the builder compiles it to a staticlib and links it
+# into the Basecamp core plugin with the generated Qt glue. The builder copies only rust-lib/, so
+# everything the crate needs (the miniaudio header, the C shim) lives under rust-lib/.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+serde_json = "1"
+# Staged by logos-module-builder from the same logos-rust-sdk revision as lidl-gen.
+logos-rust-sdk = { path = "../logos-rust-sdk-src" }
+
+[build-dependencies]
+cc = "1"

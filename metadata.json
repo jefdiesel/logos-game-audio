@@ -1,0 +1,31 @@
+{
+  "name": "game_audio",
+  "display_name": "Game Audio",
+  "author": "lns:names",
+  "version": "0.1.0",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "games",
+  "description": "Sound for game pages in Basecamp: upload short mono PCM16 sounds, play effects and a looping song per client, mixed on one audio device (Core Audio, PulseAudio or ALSA, through miniaudio)",
+  "main": "game_audio_plugin",
+  "dependencies": [],
+  "codegen": {
+    "rust": {
+      "crate": "rust-lib",
+      "trait": "GameAudioModule"
+    }
+  },
+  "nix": {
+    "packages": {
+      "build": [],
+      "runtime": []
+    },
+    "external_libraries": [],
+    "cmake": {
+      "find_packages": [],
+      "extra_sources": [],
+      "extra_include_dirs": [],
+      "extra_link_libraries": []
+    }
+  }
+}

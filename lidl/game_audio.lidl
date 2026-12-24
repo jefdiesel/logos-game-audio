@@ -1,0 +1,14 @@
+module game_audio {
+  method version() -> tstr description "Module version, the audio backend in use (coreaudio, alsa, pulseaudio or null) and the device rate: {\"version\",\"backend\",\"rate\"}."
+  method begin(id: tstr, rate: tstr) -> tstr description "Starts uploading a sound: id \"<client>:<name>\", rate \"8000\"-\"48000\" (mono PCM16). Replaces an existing id and stops what played it. {\"ok\":true}"
+  method append(id: tstr, part: tstr) -> tstr description "Adds a base64 part of little-endian PCM16 (at most 262144 characters) to a begun sound. {\"ok\":true,\"samples\":\"<total so far>\"}"
+  method end(id: tstr) -> tstr description "Finishes an upload; only an ended sound can play. {\"ok\":true,\"samples\":\"N\"}"
+  method play(id: tstr, gain: tstr) -> tstr description "Plays a sound as an effect, gain \"0\"-\"1\". At most 8 effects at once; a 9th replaces the oldest. {\"ok\":true}"
+  method song(id: tstr, looping: tstr) -> tstr description "Plays a sound as its client's song, looping \"1\" or once \"0\"; replaces that client's song. {\"ok\":true}"
+  method stopSong(client: tstr) -> tstr description "Stops the client's song. {\"ok\":true}"
+  method volume(client: tstr, level: tstr) -> tstr description "Sets the client's master gain, \"0\"-\"1\". {\"ok\":true}"
+  method alive(client: tstr) -> tstr description "Keep-alive: a client that sends no alive, play or song for 3 s has its song stopped. {\"ok\":true}"
+  method stopAll(client: tstr) -> tstr description "Stops the client's song and effects. {\"ok\":true}"
+  method unload(client: tstr) -> tstr description "Stops and frees every sound of the client. {\"ok\":true,\"freed\":\"<samples>\"}"
+  method status() -> tstr description "{\"backend\",\"voices\",\"loadedSamples\",\"clients\":[...],\"frames\"}: voices playing (effects and songs), samples loaded, clients with sounds or settings, device frames processed so far."
+}
