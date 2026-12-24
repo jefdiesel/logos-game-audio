@@ -1,0 +1,103 @@
+# Linux packages of the game_audio core module: portable .lgx files for linux-amd64 and linux-arm64
+# (`nix build .#lgx-portable` on GitHub-hosted runners, reading the Logos nix cache), each checked,
+# then merged into one Linux .lgx. The darwin-arm64 variant is built on a Mac and folded in with
+#   lgx merge game_audio-<v>-linux.lgx game_audio-<v>-darwin-arm64.lgx -o game_audio-<v>.lgx -y
+# Releases carry only the merged, signed file.
+name: lgx
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rust-lib/**'
+      - 'lidl/**'
+      - 'flake.nix'
+      - 'CMakeLists.txt'
+      - 'metadata.json'
+      - '.github/workflows/lgx.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: lgx-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { variant: linux-amd64, runner: ubuntu-24.04 }
+          - { variant: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: logos-co/setup-nix-cache-action@781f072122f4df6af0e33a7d355ebd20283e019e # v1.2.0
+
+      - name: Build game_audio (${{ matrix.variant }})
+        run: nix build .#lgx-portable -L --accept-flake-config -o "$RUNNER_TEMP/result"
+
+      - name: Set up lgx
+        run: |
+          nix build github:logos-co/logos-package#lgx --accept-flake-config -o "$RUNNER_TEMP/lgx-tool"
+          echo "$RUNNER_TEMP/lgx-tool/bin" >> "$GITHUB_PATH"
+
+      - name: Collect and check the package
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          v=$(jq -r .version metadata.json)
+          install -m 644 "$RUNNER_TEMP"/result/*.lgx "out/game_audio-$v-${{ matrix.variant }}.lgx"
+          lgx verify out/*.lgx
+          lgx manifest out/*.lgx --json | jq -c '{name, version, main}'
+          rm -rf "$RUNNER_TEMP/x" && mkdir -p "$RUNNER_TEMP/x"
+          lgx extract out/*.lgx --variant ${{ matrix.variant }} --output "$RUNNER_TEMP/x"
+          so=$(find "$RUNNER_TEMP/x" -name '*game_audio*.so' | head -1)
+          echo "plugin: $so"
+          # miniaudio loads ALSA / PulseAudio at run time: the plugin must not link them.
+          readelf -d "$so" | grep NEEDED
+          if readelf -d "$so" | grep -E 'libasound|libpulse|libjack'; then echo "links an audio library"; exit 1; fi
+          # The dlopen names are in the binary.
+          strings "$so" | grep -E '^libasound\.so|^libpulse\.so' | sort -u
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lgx-${{ matrix.variant }}
+          path: out/*.lgx
+          if-no-files-found: error
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: logos-co/setup-nix-cache-action@781f072122f4df6af0e33a7d355ebd20283e019e # v1.2.0
+      - name: Set up lgx
+        run: |
+          nix build github:logos-co/logos-package#lgx --accept-flake-config -o "$RUNNER_TEMP/lgx-tool"
+          echo "$RUNNER_TEMP/lgx-tool/bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lgx-*
+          path: per-variant
+          merge-multiple: true
+      - name: Merge the Linux variants
+        run: |
+          set -euo pipefail
+          mkdir -p linux
+          v=$(jq -r .version metadata.json)
+          lgx merge per-variant/game_audio-"$v"-linux-*.lgx -o "linux/game_audio-$v-linux.lgx" -y
+          lgx verify "linux/game_audio-$v-linux.lgx"
+          lgx manifest "linux/game_audio-$v-linux.lgx" --json | jq -c '{name, version, main}'
+          cp per-variant/*.lgx linux/
+          (cd linux && sha256sum *.lgx > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-audio-lgx-linux
+          path: linux/*
+          if-no-files-found: error
