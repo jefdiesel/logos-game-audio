@@ -1,4 +1,7 @@
 module game_audio {
+  version "0.1.0"
+  depends []
+
   method version() -> tstr description "Module version, the audio backend in use (coreaudio, alsa, pulseaudio or null) and the device rate: {\"version\",\"backend\",\"rate\"}."
   method begin(id: tstr, rate: tstr) -> tstr description "Starts uploading a sound: id \"<client>:<name>\", rate \"8000\"-\"48000\" (mono PCM16). Replaces an existing id and stops what played it. {\"ok\":true}"
   method append(id: tstr, part: tstr) -> tstr description "Adds a base64 part of little-endian PCM16 (at most 262144 characters) to a begun sound. {\"ok\":true,\"samples\":\"<total so far>\"}"
