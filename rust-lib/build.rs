@@ -13,9 +13,7 @@ fn main() {
         .file("csrc/ga_device.c")
         .include("miniaudio")
         .warnings(false)
-        .opt_level(2)
-        // Keep miniaudio's symbols inside the module's plugin library.
-        .flag_if_supported("-fvisibility=hidden");
+        .opt_level(2);
     build.compile("ga_device");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

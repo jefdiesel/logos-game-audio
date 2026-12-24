@@ -20,6 +20,17 @@
 #define MA_ENABLE_ALSA
 #define MA_ENABLE_NULL
 #define MINIAUDIO_IMPLEMENTATION
+
+/* miniaudio's functions and ga_* stay inside the module's plugin library: the Rust code links to
+   ga_* statically, and nothing of this file is exported from the plugin. (MA_API decorates only
+   functions in miniaudio.h, so this does not touch the system headers it includes.) */
+#if defined(__GNUC__) || defined(__clang__)
+#define MA_API __attribute__((visibility("hidden")))
+#define GA_API __attribute__((visibility("hidden")))
+#else
+#define GA_API
+#endif
+
 #include "miniaudio.h"
 
 #include <stdlib.h>
@@ -72,7 +83,7 @@ static int ga_backend_code(ma_backend b)
  * then the null backend. Returns 0 and fills *out_dev, *out_backend and *out_rate, or a miniaudio
  * error code (negative) when nothing opened.
  */
-int ga_open(int flags, unsigned int rate, ga_fill_fn fill, void *user, void **out_dev, int *out_backend,
+GA_API int ga_open(int flags, unsigned int rate, ga_fill_fn fill, void *user, void **out_dev, int *out_backend,
             unsigned int *out_rate)
 {
     ma_backend backends[4];
@@ -126,7 +137,7 @@ int ga_open(int flags, unsigned int rate, ga_fill_fn fill, void *user, void **ou
     return 0;
 }
 
-int ga_start(void *dev)
+GA_API int ga_start(void *dev)
 {
     ga_dev *g = (ga_dev *)dev;
     if (g == NULL) {
@@ -138,7 +149,7 @@ int ga_start(void *dev)
     return (int)ma_device_start(&g->device);
 }
 
-int ga_stop(void *dev)
+GA_API int ga_stop(void *dev)
 {
     ga_dev *g = (ga_dev *)dev;
     if (g == NULL) {
@@ -150,7 +161,7 @@ int ga_stop(void *dev)
     return (int)ma_device_stop(&g->device);
 }
 
-int ga_is_started(void *dev)
+GA_API int ga_is_started(void *dev)
 {
     ga_dev *g = (ga_dev *)dev;
     if (g == NULL) {
@@ -160,7 +171,7 @@ int ga_is_started(void *dev)
 }
 
 /* Stops and frees the device; when it returns, the callback is not running and never runs again. */
-void ga_close(void *dev)
+GA_API void ga_close(void *dev)
 {
     ga_dev *g = (ga_dev *)dev;
     if (g == NULL) {
