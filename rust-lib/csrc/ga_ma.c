@@ -13,8 +13,7 @@
    file). stb_vorbis's own option skips the comment packet instead. */
 #define STB_VORBIS_NO_COMMENTS
 
-/* The system headers stb_vorbis uses, included first and outside the hidden region below: a system
-   function must not be declared hidden, or an ELF link fails to resolve it from libc. */
+/* The system headers stb_vorbis uses, included first. */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -26,24 +25,14 @@
 #include <alloca.h>
 #endif
 
-/* stb_vorbis declares its functions plain `extern`: hide them like miniaudio's (MA_API). */
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility push(hidden)
-#endif
+/* stb_vorbis declares its functions plain `extern`; -fvisibility=hidden (build.rs) hides their
+   definitions. No visibility pragma around it: with GCC 14 and glibc 2.44 (the nix build) a pragma
+   region made libc's __assert_fail a hidden reference, and the Linux link of the plugin failed. */
 #define STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility pop
-#endif
 
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility push(hidden)
-#endif
 #undef STB_VORBIS_HEADER_ONLY
 #include "stb_vorbis.c"
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC visibility pop
-#endif
