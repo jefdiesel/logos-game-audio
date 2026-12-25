@@ -8,6 +8,11 @@
  */
 #include "ga_config.h"
 
+/* No Vorbis comments: miniaudio never reads them, and stb_vorbis reads each one byte by byte up to the
+   length the file claims, into an allocation of that length (1.3 GB and seconds of work from a 5 KB
+   file). stb_vorbis's own option skips the comment packet instead. */
+#define STB_VORBIS_NO_COMMENTS
+
 /* The system headers stb_vorbis uses, included first and outside the hidden region below: a system
    function must not be declared hidden, or an ELF link fails to resolve it from libc. */
 #include <stdio.h>

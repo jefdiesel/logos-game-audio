@@ -146,6 +146,8 @@ pub struct Decoder {
     dec: *mut c_void,
     /// 1 or 2: a file with more channels is mixed down to stereo by the decoder.
     pub channels: usize,
+    /// The file's own channel count (what decoding costs scales with).
+    pub native_channels: usize,
     pub rate: u32,
     // dropped after `dec` is closed (Drop runs before the fields are dropped)
     _bytes: Arc<Vec<u8>>,
@@ -175,8 +177,7 @@ impl Decoder {
         if r != 0 || dec.is_null() {
             return Err(format!("bad {} file (it does not decode)", format.name()));
         }
-        let _ = native; // the file's own channel count; only `ch` (1 or 2) is played
-        let d = Decoder { dec, channels: ch as usize, rate, _bytes: bytes };
+        let d = Decoder { dec, channels: ch as usize, native_channels: native as usize, rate, _bytes: bytes };
         if !(1..=2).contains(&d.channels) || rate == 0 {
             return Err(format!("bad {} file (it does not decode)", format.name()));
         }

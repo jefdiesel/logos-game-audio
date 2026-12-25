@@ -34,6 +34,13 @@ pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 pub const MAX_FILE_BYTES_ALL: usize = 512 * 1024 * 1024;
 /// Files this long or shorter are decoded into memory at end().
 pub const MEMORY_SECONDS: f64 = 30.0;
+/// The longest length a file's header is believed for, in frames (about 66 days at 192 kHz). A header
+/// can claim any 64-bit count; a longer claim is cut to this, so that positions cannot overflow, and a
+/// stream learns its real length when it reaches the end.
+pub const MAX_FRAMES: u64 = 1 << 40;
+/// A file whose header gives no length is measured by decoding it, at most this many samples (all its
+/// channels counted). Decoding costs time per sample, and a few KB of FLAC can hold hours of silence.
+pub const COUNT_SAMPLES: u64 = 1 << 26;
 /// Songs and tracks that decode a file, in all.
 pub const MAX_STREAMS: usize = 16;
 /// Resampler tables kept for reuse.
@@ -252,15 +259,15 @@ impl Engine {
         }
     }
 
-    /// Tests: a detached engine whose "device" runs at `rate`.
-    #[cfg(test)]
+    /// Tests and the fuzz harness: a detached engine whose "device" runs at `rate`.
+    #[cfg(any(test, fuzzing))]
     pub fn detached_at(rate: u32, clock: Clock) -> Engine {
         let mut e = Engine::with_clock(Mode::Detached, clock);
         e.detached_rate = rate;
         e
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, fuzzing))]
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
     }
@@ -528,15 +535,22 @@ impl Engine {
         if !(MIN_RATE..=MAX_RATE).contains(&rate) {
             return Err(format!("unsupported rate {rate} (8000 to 192000)"));
         }
-        let mut frames = dec.length();
+        let mut frames = dec.length().min(MAX_FRAMES);
         let mut buf = vec![0.0f32; 4096 * channels];
         if frames == 0 {
-            // the decoder does not know: count by decoding
+            // the decoder does not know: count by decoding, as far as COUNT_SAMPLES
+            let most = COUNT_SAMPLES / dec.native_channels.max(1) as u64;
             loop {
                 match dec.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => frames += n as u64,
                     Err(_) => return Err(format!("bad {} file (decoding failed)", format.name())),
+                }
+                if frames > most {
+                    return Err(format!(
+                        "the file's header gives no length, and it is too long to measure (at most {} s for this file)",
+                        most / rate as u64
+                    ));
                 }
             }
             dec = Decoder::open(Arc::clone(bytes), format)?;
@@ -545,7 +559,7 @@ impl Engine {
             return Err("the file has no audio".into());
         }
         let short = frames as f64 / rate as f64 <= limits.memory_seconds;
-        let fits = loaded + frames as usize * channels <= limits.loaded;
+        let fits = (frames as usize).saturating_mul(channels).saturating_add(loaded) <= limits.loaded;
         if !(short && fits) {
             return Ok((format, rate, channels, frames, None));
         }
@@ -846,8 +860,8 @@ impl Engine {
         })
     }
 
-    /// Tests: renders by hand (Detached mode), as the device would.
-    #[cfg(test)]
+    /// Tests and the fuzz harness: renders by hand (Detached mode), as the device would.
+    #[cfg(any(test, fuzzing))]
     pub fn render(&self, out: &mut [f32], channels: usize) {
         self.shared.render(out, channels);
     }

@@ -17,6 +17,14 @@ const OGG44: &[u8] = include_bytes!("../testdata/tone44k-stereo.ogg");
 const OPUS: &[u8] = include_bytes!("../testdata/tone.opus");
 const AAC: &[u8] = include_bytes!("../testdata/tone.aac");
 const M4A: &[u8] = include_bytes!("../testdata/tone.m4a");
+// From the fuzz harness (fuzz/): 16 FLAC frames of 8-channel silence, 65535 samples each (34 bytes a
+// frame), behind a STREAMINFO without a length; an Ogg Vorbis file whose second comment claims
+// 1329811013 bytes; a FLAC file whose seeks divided by zero in dr_flac.
+const FLAC_SILENT: &[u8] = include_bytes!("../testdata/flac-silent-8ch-16frames.flac");
+const OGG_COMMENT: &[u8] = include_bytes!("../testdata/vorbis-huge-comment.ogg");
+const FLAC_SEEK: &[u8] = include_bytes!("../testdata/flac-seek-ratio.flac");
+// From the fuzz harness too: a damaged Ogg Vorbis file whose seeks reached an assert in stb_vorbis.
+const OGG_SEEK: &[u8] = include_bytes!("../testdata/vorbis-seek-assert.ogg");
 
 fn s(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or_default().to_string()
@@ -1041,4 +1049,184 @@ fn damaged_files_never_crash() {
         }
     }
     eprintln!("DAMAGED FILES: {tried} tried, {ended} ended and played");
+}
+
+/// A 16-bit PCM file whose header claims `claimed` frames: RF64 (its ds64 count) or Sony Wave64 (a
+/// fact chunk, which dr_wav takes as it is).
+fn claims(w64: bool, rate: u32, channels: u16, samples: &[f32], claimed: u64) -> Vec<u8> {
+    let riff = wav(rate, channels, 16, samples);
+    let (fmt, data) = (&riff[20..36], &riff[44..]);
+    let mut v = Vec::new();
+    if w64 {
+        let guid = |four: &[u8; 4]| {
+            let mut g = four.to_vec();
+            g.extend([0xF3, 0xAC, 0xD3, 0x11, 0x8C, 0xD1, 0x00, 0xC0, 0x4F, 0x8E, 0xDB, 0x8A]);
+            g
+        };
+        let total = 40 + (24 + 16) + (24 + 8) + 24 + data.len() as u64;
+        v.extend([0x72, 0x69, 0x66, 0x66, 0x2E, 0x91, 0xCF, 0x11, 0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00]);
+        v.extend(total.to_le_bytes());
+        v.extend(guid(b"wave"));
+        v.extend(guid(b"fmt "));
+        v.extend(40u64.to_le_bytes());
+        v.extend(fmt);
+        v.extend(guid(b"fact"));
+        v.extend(32u64.to_le_bytes());
+        v.extend(claimed.to_le_bytes());
+        v.extend(guid(b"data"));
+        v.extend((24 + data.len() as u64).to_le_bytes());
+    } else {
+        v.extend(b"RF64");
+        v.extend(u32::MAX.to_le_bytes());
+        v.extend(b"WAVE");
+        v.extend(b"ds64");
+        v.extend(28u32.to_le_bytes());
+        v.extend((72 + data.len() as u64).to_le_bytes()); // RIFF size
+        v.extend((data.len() as u64).to_le_bytes()); // data size
+        v.extend(claimed.to_le_bytes()); // sample count
+        v.extend(0u32.to_le_bytes()); // table length
+        v.extend(b"fmt ");
+        v.extend(16u32.to_le_bytes());
+        v.extend(fmt);
+        v.extend(b"data");
+        v.extend(u32::MAX.to_le_bytes());
+    }
+    v.extend(data);
+    v
+}
+
+#[test]
+fn absurd_lengths_do_not_overflow() {
+    // a header can claim any 64-bit length: end() answers, and the file plays, seeks and loops
+    // without an overflow (the test profile checks them)
+    let x: Vec<f32> = sine(8000, 440.0, 0.25, 0.5).iter().flat_map(|&v| [v, -v]).collect();
+    for w64 in [false, true] {
+        for claimed in [u64::MAX, u64::MAX - 1, 1 << 63, 1 << 41, 3] {
+            let file = claims(w64, 8000, 2, &x, claimed);
+            for stream in [false, true] {
+                let mut e = if stream { streaming() } else { at_rate(48000) };
+                let r = upload_file(&mut e, "z:f", &file, 1000);
+                assert_eq!(r["ok"], true, "{w64} {claimed}: {r}");
+                let secs: f64 = s(&r, "seconds").parse().unwrap();
+                assert!(secs <= MAX_FRAMES as f64 / 8000.0, "{w64} {claimed}: {r}");
+                if !w64 {
+                    assert_eq!(s(&r, "seconds"), "0.250", "RF64 PCM: the ds64 count is not believed");
+                } else if claimed > MAX_FRAMES {
+                    assert_eq!(s(&r, "seconds"), "137438953.472", "Wave64: the claim is cut to MAX_FRAMES");
+                }
+                for looping in ["0", "1"] {
+                    assert_eq!(e.track("z:f", looping)["ok"], true);
+                    render(&e, 4800);
+                    for to in ["1e300", "99999999999", "0.1", "18446744073709551615"] {
+                        e.seek("z", to);
+                        render(&e, 4800);
+                        assert!(e.position("z")["ok"].is_boolean());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// FLAC_SILENT's frames repeated up to `bytes` bytes (silence compresses about 15000 to 1 this way);
+/// with `known`, the STREAMINFO gives the real length.
+fn flac_bomb(bytes: usize, known: bool) -> Vec<u8> {
+    let (head, frames) = FLAC_SILENT.split_at(42);
+    let n = (bytes - head.len()) / frames.len();
+    let mut v = head.to_vec();
+    if known {
+        let total = (n * 16 * 65535) as u64;
+        v[8 + 13] = (v[8 + 13] & 0xF0) | (total >> 32) as u8;
+        v[8 + 14..8 + 18].copy_from_slice(&(total as u32).to_be_bytes());
+    }
+    for _ in 0..n {
+        v.extend(frames);
+    }
+    v
+}
+
+#[test]
+fn flac_bombs_stay_quick() {
+    use std::time::{Duration, Instant};
+    // without a length in its header the file is measured by decoding, only so far
+    let file = flac_bomb(196_608, false);
+    let mut e = at_rate(48000);
+    let t = Instant::now();
+    let r = upload_file(&mut e, "z:f", &file, 196_608);
+    eprintln!("FLAC BOMB: end() without a length {:?}", t.elapsed());
+    assert_eq!(
+        r,
+        json!({"ok": false, "why": "the file's header gives no length, and it is too long to measure (at most 43 s for this file)"})
+    );
+    // (about 0.1 s on an M4, more under the sanitizers or a loaded machine; uncapped it took 10 s)
+    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+    // with the length in its header (361 copies of 16 frames of 65535 samples at 192 kHz), or a
+    // header that claims far more (2^36 - 1 frames, its most): it streams, and its seeks stay quick
+    let mut lying = flac_bomb(196_608, true);
+    lying[8 + 13] |= 0x0F;
+    lying[8 + 14..8 + 18].copy_from_slice(&[0xFF; 4]);
+    for (file, seconds) in [(flac_bomb(196_608, true), "1971.511"), (lying, "357913.941")] {
+        let mut e = at_rate(48000);
+        let r = upload_file(&mut e, "z:f", &file, 196_608);
+        assert_eq!((s(&r, "seconds"), s(&r, "stream")), (seconds.into(), "1".into()), "{r}");
+        e.track("z:f", "0");
+        for to in ["985", "1971", "1e300", "0.5", "1500", "1971.4", "3", "357913", "200000"] {
+            let t = Instant::now();
+            assert!(e.seek("z", to)["ok"].is_boolean());
+            render(&e, 4800);
+            eprintln!("FLAC BOMB: seek to {to} and 4800 frames {:?}", t.elapsed());
+            assert!(t.elapsed() < Duration::from_secs(1), "seek to {to}: {:?}", t.elapsed());
+        }
+    }
+}
+
+#[test]
+fn huge_vorbis_comments_are_skipped() {
+    use std::time::{Duration, Instant};
+    // stb_vorbis read a comment byte by byte, up to the length it claims (here 1.3 GB, into an
+    // allocation that big); with STB_VORBIS_NO_COMMENTS the comment packet is skipped
+    let mut e = at_rate(48000);
+    let t = Instant::now();
+    let r = upload_file(&mut e, "z:f", OGG_COMMENT, 4096);
+    eprintln!("VORBIS COMMENT: end() {:?}: {r}", t.elapsed());
+    assert!(r["ok"].is_boolean());
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+}
+
+#[test]
+fn flac_seek_without_a_ratio() {
+    // dr_flac's binary-search seek divided by zero (a frame at position 0 gives no compression
+    // ratio) and turned inf into an integer: undefined behaviour, which only the UBSan build of the
+    // tests sees (fuzz/run.sh asan-tests); here it must at least answer
+    let mut e = streaming();
+    let r = upload_file(&mut e, "z:f", FLAC_SEEK, 4096);
+    assert_eq!(r["ok"], true, "{r}");
+    let secs: f64 = s(&r, "seconds").parse().unwrap();
+    e.track("z:f", "0");
+    for i in 0..=40 {
+        for to in [secs * i as f64 / 40.0, secs * 0.95, secs * i as f64 / 400.0, secs * 0.5] {
+            assert!(e.seek("z", &format!("{to:.4}"))["ok"].is_boolean());
+            render(&e, 960);
+        }
+    }
+}
+
+#[test]
+fn vorbis_seeks_in_a_damaged_file() {
+    // stb_vorbis asserted on file data while seeking, and the module keeps asserts on: the assert
+    // aborted the whole process. Now the seek fails and playing goes on.
+    let mut e = streaming();
+    let r = upload_file(&mut e, "z:f", OGG_SEEK, 4096);
+    assert_eq!(r["ok"], true, "{r}");
+    let secs: f64 = s(&r, "seconds").parse().unwrap();
+    e.track("z:f", "1");
+    for i in 0..=200 {
+        let to = format!("{:.4}", secs * i as f64 / 200.0);
+        assert!(e.seek("z", &to)["ok"].is_boolean());
+        render(&e, 480);
+    }
+    for to in ["0", "1e300", "0.0000001", "99999999999"] {
+        assert!(e.seek("z", to)["ok"].is_boolean());
+        render(&e, 480);
+    }
 }

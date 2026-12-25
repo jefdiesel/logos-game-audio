@@ -1,0 +1,20 @@
+upstream: https://github.com/nothings/stb/commit/0eef9eba570cebc68140598e12bb3d90153293b0
+stb_vorbis: Treat 0-entry codebooks as malformed
+
+diff --git a/stb_vorbis.c b/stb_vorbis.c
+index 8e7b95ad7..e2e5b41e1 100644
+--- a/stb_vorbis.c
++++ b/stb_vorbis.c
+@@ -3809,8 +3809,10 @@ static int start_decoder(vorb *f)
+       ordered = get_bits(f,1);
+       c->sparse = ordered ? 0 : (uint8) get_bits(f,1);
+ 
+-      if (c->dimensions == 0 && c->entries != 0)    return error(f, VORBIS_invalid_setup);
+-      if (c->entries && CODEBOOK_LIMIT / c->entries < c->dimensions) return error(f, VORBIS_invalid_setup);
++      // vorbis spec doesn't explicitly forbid 0-entry codebooks, but libvorbis doesn't
++      // actually handle this correctly and never emits this. just reject it outright.
++      if (c->entries == 0 || c->dimensions == 0)    return error(f, VORBIS_invalid_setup);
++      if (CODEBOOK_LIMIT / c->entries < c->dimensions) return error(f, VORBIS_invalid_setup);
+       if (f->valid_bits < 0)                        return error(f, VORBIS_unexpected_eof);
+ 
+       if (c->sparse) {

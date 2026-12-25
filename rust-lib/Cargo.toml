@@ -22,6 +22,10 @@ logos-rust-sdk = { path = "../logos-rust-sdk-src" }
 [build-dependencies]
 cc = "1"
 
+# fuzz/ compiles these sources with --cfg fuzzing.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 # The tests render a lot of audio through the resampler: build them optimised (overflow checks stay on).
 [profile.test]
 opt-level = 2

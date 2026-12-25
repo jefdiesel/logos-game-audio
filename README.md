@@ -53,6 +53,10 @@ For a file, `end()` reads the header and answers:
   PCM: `play`, `song` and `track` all take it, and its compressed bytes are let go.
 - A longer file keeps its compressed bytes and is decoded while it plays (`"stream":"1"`). Only
   `song` and `track` play it, and it has no length cap beyond the file size limit.
+- A file whose header gives no length (a FLAC file written as a stream, for one) is measured at
+  `end()` by decoding it, as far as 67108864 samples with all channels counted (11.6 minutes of
+  48 kHz stereo). A longer one is refused: `the file's header gives no length, and it is too long
+  to measure (at most N s for this file)`.
 
 ### Playing
 
@@ -154,6 +158,9 @@ little-endian float32 frames (L, R, L, R …).
 | Files streaming at once | 16 songs and tracks in all | `too many files playing (16 songs and tracks in all)` |
 
 - A file of 30 s or less is held decoded, and counts against the PCM limit.
+- `end()` takes time in proportion to the file. A hostile 256 MB MP3 made of tiny damaged
+  free-format frames takes about 20 s (dr_mp3 resets its decoder at each one); a real 256 MB MP3
+  takes under 1 s. Measured on an M4 Mac.
 - Refusals change nothing: a part that would pass a limit is not added.
 - `unload(client)` frees the client's share.
 
@@ -190,18 +197,23 @@ To run the tests, link the Logos Rust SDK source as `logos-rust-sdk-src` next to
 cargo test --manifest-path rust-lib/Cargo.toml
 ```
 
-The test files in `rust-lib/testdata/` are short synthetic tones made with ffmpeg. The tests print
-the resampler measurements (`-- --nocapture`).
+The test files in `rust-lib/testdata/` are short synthetic tones made with ffmpeg, and four damaged
+files from the fuzz harness. The tests print the resampler measurements (`-- --nocapture`).
 
 ## Third-party code
 
 - `rust-lib/miniaudio/miniaudio.h` is miniaudio 0.11.26 by David Reid, under public domain
   (Unlicense) or MIT-0, your choice; see `rust-lib/miniaudio/LICENSE`.
+  - Two later fixes from upstream dr_libs are ported into it (a FLAC seek and RF64 sample
+    counts); see `rust-lib/miniaudio/PATCHES.md`.
   - The module builds its device layer and its WAV, FLAC and MP3 decoders (dr_wav, dr_flac,
     dr_mp3), with no engine, resource manager or encoders.
   - It keeps miniaudio's run-time linking: the system audio libraries are opened when the device
     opens, and none are linked at build time.
-- `rust-lib/stb_vorbis/stb_vorbis.c` is stb_vorbis 1.25 by Sean Barrett, unmodified, under MIT or
-  public domain (Unlicense), your choice; see `rust-lib/stb_vorbis/LICENSE`. miniaudio uses it to
-  decode Ogg Vorbis.
+- `rust-lib/stb_vorbis/stb_vorbis.c` is stb_vorbis 1.25 by Sean Barrett, under MIT or public
+  domain (Unlicense), your choice; see `rust-lib/stb_vorbis/LICENSE`. miniaudio uses it to decode
+  Ogg Vorbis.
+  - It has the five later upstream fixes from stb's `dev` branch, and one of the module's own
+    (seek checks); it is built without reading Vorbis comments. See
+    `rust-lib/stb_vorbis/PATCHES.md`.
 - None of their symbols are exported from the module.
