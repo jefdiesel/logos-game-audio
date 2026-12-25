@@ -1,36 +1,13 @@
 /*
  * ga_device.c: the one playback device of game_audio, on miniaudio (vendored in ../miniaudio).
  *
- * The Rust side mixes; this file only opens a device and calls back into Rust for every buffer.
- * Only the device layer of miniaudio is compiled (no decoders, no engine), with four backends:
- * Core Audio (macOS), PulseAudio and ALSA (Linux) and the null backend, which is software only and
- * always opens. miniaudio's run-time linking is kept on, so the system audio libraries are loaded
- * with dlopen when a device opens and nothing audio-related is linked at build time.
+ * The Rust side mixes; this file only opens a device and calls back into Rust for every buffer, with
+ * four backends: Core Audio (macOS), PulseAudio and ALSA (Linux) and the null backend, which is
+ * software only and always opens. miniaudio itself is compiled once, in ga_ma.c; this file uses its
+ * declarations with the same configuration (ga_config.h).
  */
 
-#define MA_NO_DECODING
-#define MA_NO_ENCODING
-#define MA_NO_GENERATION
-#define MA_NO_RESOURCE_MANAGER
-#define MA_NO_NODE_GRAPH
-#define MA_NO_ENGINE
-#define MA_ENABLE_ONLY_SPECIFIC_BACKENDS
-#define MA_ENABLE_COREAUDIO
-#define MA_ENABLE_PULSEAUDIO
-#define MA_ENABLE_ALSA
-#define MA_ENABLE_NULL
-#define MINIAUDIO_IMPLEMENTATION
-
-/* miniaudio's functions and ga_* stay inside the module's plugin library: the Rust code links to
-   ga_* statically, and nothing of this file is exported from the plugin. (MA_API decorates only
-   functions in miniaudio.h, so this does not touch the system headers it includes.) */
-#if defined(__GNUC__) || defined(__clang__)
-#define MA_API __attribute__((visibility("hidden")))
-#define GA_API __attribute__((visibility("hidden")))
-#else
-#define GA_API
-#endif
-
+#include "ga_config.h"
 #include "miniaudio.h"
 
 #include <stdlib.h>
@@ -78,7 +55,8 @@ static int ga_backend_code(ma_backend b)
 }
 
 /*
- * Opens (does not start) a stereo f32 playback device at `rate`. The real backends come first, in
+ * Opens (does not start) a stereo f32 playback device at `rate`, or at the output's native rate when
+ * `rate` is 0 (the null backend's native rate is 48000). The real backends come first, in
  * miniaudio's order (Core Audio, PulseAudio, ALSA; the ones not built for this system fail at once),
  * then the null backend. Returns 0 and fills *out_dev, *out_backend and *out_rate, or a miniaudio
  * error code (negative) when nothing opened.

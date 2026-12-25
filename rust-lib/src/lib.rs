@@ -1,8 +1,11 @@
-//! game_audio: sound for the QML game players in Logos Basecamp.
+//! game_audio: sound for Basecamp apps (games, players, anything): Basecamp ships without
+//! QtMultimedia, so an app uploads its sounds here and asks for them to play; this module mixes them on
+//! one playback device at the output's native rate (miniaudio: Core Audio on macOS, PulseAudio or ALSA
+//! on Linux, else a null device).
 //!
-//! Basecamp ships without QtMultimedia, so a game page uploads its sounds here as mono PCM16
-//! (base64 parts) and asks for them to play; this module mixes them on one playback device
-//! (miniaudio: Core Audio on macOS, PulseAudio or ALSA on Linux, else a null device).
+//! Sounds come as PCM (s16, s24 or f32, mono or stereo, 8-192 kHz) or as files (WAV, FLAC, MP3, Ogg
+//! Vorbis) decoded inside the module, both uploaded in base64 parts. Each client plays effects, one
+//! song (keep-alive bound) and one track (pause, resume, seek, position).
 //!
 //! Every argument is a string and every reply a JSON string; errors are `{"ok":false,"why":"…"}`.
 //! Ids are `<client>:<name>` (client 1-16 of a-z 0-9 _ -, name 1-128 of A-Z a-z 0-9 : _ . -).
@@ -11,10 +14,12 @@
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 mod b64;
+mod decode;
 mod device;
 mod engine;
 mod ids;
 mod mixer;
+mod resample;
 
 use engine::{Engine, Mode};
 
@@ -22,29 +27,45 @@ use engine::{Engine, Mode};
 /// the method descriptions).
 #[allow(non_snake_case)]
 pub trait GameAudioModule: Send + 'static {
-    /// Module version, the audio backend in use (coreaudio, alsa, pulseaudio or null) and the device rate: {"version","backend","rate"}.
+    /// Module version, the audio backend in use (coreaudio, alsa, pulseaudio or null), the device's native rate and the formats it takes: {"version","backend","rate","formats":[...]}.
     fn version(&mut self) -> String;
-    /// Starts uploading a sound: id "<client>:<name>", rate "8000"-"48000" (mono PCM16). Replaces an existing id and stops what played it. {"ok":true}
+    /// Starts uploading a mono PCM16 sound: id "<client>:<name>", rate "8000"-"192000" (the same as begin2(id, rate, "1", "s16")). Replaces an existing id and stops what played it. {"ok":true}
     fn begin(&mut self, id: String, rate: String) -> String;
-    /// Adds a base64 part of little-endian PCM16 (at most 262144 characters) to a begun sound. {"ok":true,"samples":"<total so far>"}
+    /// Starts uploading a PCM sound: rate "8000"-"192000", channels "1" or "2", format "s16", "s24" (packed) or "f32", little-endian and interleaved. Replaces an existing id and stops what played it. {"ok":true}
+    fn begin2(&mut self, id: String, rate: String, channels: String, format: String) -> String;
+    /// Starts uploading a sound file (WAV, FLAC, MP3 or Ogg Vorbis; at most 256 MB): append its bytes, then end(). Replaces an existing id and stops what played it. {"ok":true}
+    fn beginFile(&mut self, id: String) -> String;
+    /// Adds a base64 part (at most 262144 characters) to a begun sound: PCM samples {"ok":true,"samples":"<total so far>"}, or file bytes {"ok":true,"bytes":"<total so far>"}.
     fn append(&mut self, id: String, part: String) -> String;
-    /// Finishes an upload; only an ended sound can play. {"ok":true,"samples":"N"}
+    /// Finishes an upload; only an ended sound can play. PCM: {"ok":true,"samples":"N"}. A file: {"ok":true,"format","rate","channels","seconds","stream":"0"|"1"} (stream "1": longer than 30 s, decoded while it plays).
     fn end(&mut self, id: String) -> String;
-    /// Plays a sound as an effect, gain "0"-"1". At most 8 effects at once; a 9th replaces the oldest. {"ok":true}
+    /// Plays a sound as an effect, gain "0"-"1". At most 8 effects per client at once; a 9th replaces the client's oldest. {"ok":true}
     fn play(&mut self, id: String, gain: String) -> String;
     /// Plays a sound as its client's song, looping "1" or once "0"; replaces that client's song. {"ok":true}
     fn song(&mut self, id: String, looping: String) -> String;
+    /// Plays a sound on its client's track, looping "1" or once "0"; replaces that client's track. A track needs no keep-alive. {"ok":true}
+    fn track(&mut self, id: String, looping: String) -> String;
     /// Stops the client's song. {"ok":true}
     fn stopSong(&mut self, client: String) -> String;
+    /// Stops the client's track. {"ok":true}
+    fn stopTrack(&mut self, client: String) -> String;
+    /// Pauses the client's track. {"ok":true}
+    fn pause(&mut self, client: String) -> String;
+    /// Resumes the client's track (an ended track starts again). {"ok":true}
+    fn resume(&mut self, client: String) -> String;
+    /// Moves the client's track to "seconds" from its start (past the end: the end). {"ok":true,"seconds":"<where>"}
+    fn seek(&mut self, client: String, seconds: String) -> String;
+    /// Where the client's track is: {"ok":true,"id","seconds","duration","playing":"1"|"0"}.
+    fn position(&mut self, client: String) -> String;
     /// Sets the client's master gain, "0"-"1". {"ok":true}
     fn volume(&mut self, client: String, level: String) -> String;
     /// Keep-alive: a client that sends no alive, play or song for 3 s has its song stopped. {"ok":true}
     fn alive(&mut self, client: String) -> String;
-    /// Stops the client's song and effects. {"ok":true}
+    /// Stops the client's effects, song and track. {"ok":true}
     fn stopAll(&mut self, client: String) -> String;
-    /// Stops and frees every sound of the client. {"ok":true,"freed":"<samples>"}
+    /// Stops and frees every sound of the client. {"ok":true,"freed":"<samples>"}, plus "freedBytes" when it had files.
     fn unload(&mut self, client: String) -> String;
-    /// {"backend","voices","loadedSamples","clients":[...],"frames"}: voices playing (effects and songs), samples loaded, clients with sounds or settings, device frames processed so far.
+    /// {"backend","voices","loadedSamples","clients":[...],"frames","tracks","loadedBytes"}: voices playing (effects and songs), PCM samples in memory, clients with sounds or settings, device frames processed so far, tracks playing, file bytes in memory.
     fn status(&mut self) -> String;
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -55,6 +76,8 @@ pub trait GameAudioModule: Send + 'static {
 pub trait GameAudioSnakeAliases {
     fn stop_song(&mut self, client: String) -> String;
     fn stop_all(&mut self, client: String) -> String;
+    fn stop_track(&mut self, client: String) -> String;
+    fn begin_file(&mut self, id: String) -> String;
 }
 
 impl<T: GameAudioModule + ?Sized> GameAudioSnakeAliases for T {
@@ -63,6 +86,12 @@ impl<T: GameAudioModule + ?Sized> GameAudioSnakeAliases for T {
     }
     fn stop_all(&mut self, client: String) -> String {
         self.stopAll(client)
+    }
+    fn stop_track(&mut self, client: String) -> String {
+        self.stopTrack(client)
+    }
+    fn begin_file(&mut self, id: String) -> String {
+        self.beginFile(id)
     }
 }
 
@@ -107,6 +136,12 @@ impl GameAudioModule for GameAudio {
     fn begin(&mut self, id: String, rate: String) -> String {
         self.call(|e| e.begin(&id, &rate))
     }
+    fn begin2(&mut self, id: String, rate: String, channels: String, format: String) -> String {
+        self.call(|e| e.begin2(&id, &rate, &channels, &format))
+    }
+    fn beginFile(&mut self, id: String) -> String {
+        self.call(|e| e.begin_file(&id))
+    }
     fn append(&mut self, id: String, part: String) -> String {
         self.call(|e| e.append(&id, &part))
     }
@@ -119,8 +154,26 @@ impl GameAudioModule for GameAudio {
     fn song(&mut self, id: String, looping: String) -> String {
         self.call(|e| e.song(&id, &looping))
     }
+    fn track(&mut self, id: String, looping: String) -> String {
+        self.call(|e| e.track(&id, &looping))
+    }
     fn stopSong(&mut self, client: String) -> String {
         self.call(|e| e.stop_song(&client))
+    }
+    fn stopTrack(&mut self, client: String) -> String {
+        self.call(|e| e.stop_track(&client))
+    }
+    fn pause(&mut self, client: String) -> String {
+        self.call(|e| e.pause(&client))
+    }
+    fn resume(&mut self, client: String) -> String {
+        self.call(|e| e.resume(&client))
+    }
+    fn seek(&mut self, client: String, seconds: String) -> String {
+        self.call(|e| e.seek(&client, &seconds))
+    }
+    fn position(&mut self, client: String) -> String {
+        self.call(|e| e.position(&client))
     }
     fn volume(&mut self, client: String, level: String) -> String {
         self.call(|e| e.volume(&client, &level))
@@ -158,32 +211,68 @@ mod tests {
         GameAudio { engine: None, flags: device::SKIP_REAL }
     }
 
-    /// The Browser's calls, as strings in and JSON strings out.
+    /// The LNS Browser's 0.1 calls, as strings in and JSON strings out: every reply exactly as 0.1
+    /// gave it (version() only gains "formats").
     #[test]
-    fn through_the_trait() {
+    fn browser_pattern_unchanged() {
         let mut m = silent();
         let v = parse(m.version());
-        assert_eq!(v, json!({"version": "0.1.0", "backend": "null", "rate": "48000"}));
-        assert_eq!(parse(m.volume("lnsb".into(), "0.5".into())), json!({"ok": true}));
-        assert_eq!(parse(m.stopAll("lnsb".into())), json!({"ok": true}));
+        assert_eq!(
+            v,
+            json!({"version": "0.2.0", "backend": "null", "rate": "48000",
+                   "formats": ["s16", "s24", "f32", "wav", "flac", "mp3", "vorbis"]})
+        );
+        assert_eq!(m.volume("lnsb".into(), "0.5".into()), r#"{"ok":true}"#);
+        assert_eq!(m.stopAll("lnsb".into()), r#"{"ok":true}"#);
         let samples: Vec<u8> = (0..22050i32).flat_map(|i| (((i % 50) * 400 - 10000) as i16).to_le_bytes()).collect();
         let part = b64::encode(&samples);
-        assert_eq!(parse(m.begin("lnsb:fx.1.sfx_jump".into(), "22050".into())), json!({"ok": true}));
-        assert_eq!(parse(m.append("lnsb:fx.1.sfx_jump".into(), part)), json!({"ok": true, "samples": "22050"}));
-        assert_eq!(parse(m.end("lnsb:fx.1.sfx_jump".into())), json!({"ok": true, "samples": "22050"}));
-        assert_eq!(parse(m.play("lnsb:fx.1.sfx_jump".into(), "0.35".into())), json!({"ok": true}));
-        assert_eq!(parse(m.song("lnsb:fx.1.sfx_jump".into(), "1".into())), json!({"ok": true}));
-        assert_eq!(parse(m.alive("lnsb".into())), json!({"ok": true}));
+        assert_eq!(m.begin("lnsb:fx.1.sfx_jump".into(), "22050".into()), r#"{"ok":true}"#);
+        assert_eq!(m.append("lnsb:fx.1.sfx_jump".into(), part.clone()), r#"{"ok":true,"samples":"22050"}"#);
+        assert_eq!(m.end("lnsb:fx.1.sfx_jump".into()), r#"{"ok":true,"samples":"22050"}"#);
+        assert_eq!(m.play("lnsb:fx.1.sfx_jump".into(), "0.35".into()), r#"{"ok":true}"#);
+        assert_eq!(m.begin("lnsb:song.0".into(), "22050".into()), r#"{"ok":true}"#);
+        assert_eq!(m.append("lnsb:song.0".into(), part), r#"{"ok":true,"samples":"22050"}"#);
+        assert_eq!(m.end("lnsb:song.0".into()), r#"{"ok":true,"samples":"22050"}"#);
+        assert_eq!(m.song("lnsb:song.0".into(), "1".into()), r#"{"ok":true}"#);
+        assert_eq!(m.alive("lnsb".into()), r#"{"ok":true}"#);
         let st = parse(m.status());
         assert_eq!(st["voices"], "2");
-        assert_eq!(st["loadedSamples"], "22050");
+        assert_eq!(st["loadedSamples"], "44100");
         assert_eq!(st["clients"], json!(["lnsb"]));
-        assert_eq!(parse(m.stopSong("lnsb".into())), json!({"ok": true}));
-        assert_eq!(parse(m.unload("lnsb".into())), json!({"ok": true, "freed": "22050"}));
-        assert_eq!(parse(m.play("bad".into(), "1".into())), json!({"ok": false, "why": "bad id"}));
+        assert_eq!(st["tracks"], "0");
+        assert_eq!(m.stopSong("lnsb".into()), r#"{"ok":true}"#);
+        // serde_json writes keys in sorted order, as 0.1 did
+        assert_eq!(m.unload("lnsb".into()), r#"{"freed":"44100","ok":true}"#);
+        assert_eq!(m.play("bad".into(), "1".into()), r#"{"ok":false,"why":"bad id"}"#);
         // the snake_case names the generated dispatcher calls
         assert_eq!(parse(GameAudioSnakeAliases::stop_song(&mut m, "lnsb".into())), json!({"ok": true}));
         assert_eq!(parse(GameAudioSnakeAliases::stop_all(&mut m, "X".into()))["why"], "bad client");
+        assert_eq!(parse(GameAudioSnakeAliases::stop_track(&mut m, "lnsb".into())), json!({"ok": true}));
+        assert_eq!(parse(GameAudioSnakeAliases::begin_file(&mut m, "lnsb:f".into())), json!({"ok": true}));
+    }
+
+    /// The new calls through the trait: a stereo f32 track, paused, moved and watched.
+    #[test]
+    fn track_through_the_trait() {
+        let mut m = silent();
+        let frames: Vec<u8> = (0..96000).flat_map(|i| ((i as f32 / 96000.0) - 0.5).to_le_bytes()).collect();
+        assert_eq!(m.begin2("mp:t".into(), "48000".into(), "2".into(), "f32".into()), r#"{"ok":true}"#);
+        for part in frames.chunks(196_608) {
+            assert_eq!(parse(m.append("mp:t".into(), b64::encode(part)))["ok"], true);
+        }
+        assert_eq!(m.end("mp:t".into()), r#"{"ok":true,"samples":"96000"}"#);
+        assert_eq!(m.track("mp:t".into(), "0".into()), r#"{"ok":true}"#);
+        assert_eq!(m.pause("mp".into()), r#"{"ok":true}"#);
+        assert_eq!(m.seek("mp".into(), "0.5".into()), r#"{"ok":true,"seconds":"0.500"}"#);
+        assert_eq!(
+            parse(m.position("mp".into())),
+            json!({"ok": true, "id": "mp:t", "seconds": "0.500", "duration": "1.000", "playing": "0"})
+        );
+        assert_eq!(m.resume("mp".into()), r#"{"ok":true}"#);
+        assert_eq!(parse(m.position("mp".into()))["playing"], "1");
+        assert_eq!(parse(m.status())["tracks"], "1");
+        assert_eq!(m.stopTrack("mp".into()), r#"{"ok":true}"#);
+        assert_eq!(m.position("mp".into()), r#"{"ok":false,"why":"no track"}"#);
     }
 
     /// Odd input of every kind gets a JSON answer, never a panic.
@@ -193,17 +282,27 @@ mod tests {
         let long = "a".repeat(100_000);
         let odd = [
             "", ":", "::::", "\u{0}", "é:é", "lnsb:\u{202e}", "lnsb:x\n", long.as_str(), "lnsb:../../etc",
-            "-1", "1e309", "NaN", "0x10", "99999999999999999999", "=", "====", "AAA=", "lnsb:fx", "22050",
+            "-1", "1e309", "NaN", "0x10", "99999999999999999999", "=", "====", "AAA=", "lnsb:fx", "22050", "lnsb",
+            "1", "2", "s16", "f32", "0.5", "1e3", "inf",
         ];
         for a in odd {
             for b in odd {
                 for reply in [
                     m.begin(a.into(), b.into()),
+                    m.begin2(a.into(), b.into(), b.into(), a.into()),
+                    m.begin2(a.into(), "44100".into(), b.into(), b.into()),
+                    m.beginFile(a.into()),
                     m.append(a.into(), b.into()),
                     m.end(a.into()),
                     m.play(a.into(), b.into()),
                     m.song(a.into(), b.into()),
+                    m.track(a.into(), b.into()),
                     m.stopSong(a.into()),
+                    m.stopTrack(a.into()),
+                    m.pause(a.into()),
+                    m.resume(a.into()),
+                    m.seek(a.into(), b.into()),
+                    m.position(a.into()),
                     m.volume(a.into(), b.into()),
                     m.alive(a.into()),
                     m.stopAll(a.into()),
@@ -225,7 +324,8 @@ mod tests {
         let v = parse(m.version());
         let backend = v["backend"].as_str().unwrap().to_string();
         assert!(["coreaudio", "pulseaudio", "alsa", "null"].contains(&backend.as_str()), "{v}");
-        assert_eq!(v["rate"], "48000");
-        eprintln!("game_audio default backend here: {backend}");
+        let rate: u32 = v["rate"].as_str().unwrap().parse().unwrap();
+        assert!((8000..=384_000).contains(&rate), "{v}");
+        eprintln!("game_audio default backend here: {backend} at {rate} Hz");
     }
 }

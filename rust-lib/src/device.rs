@@ -1,9 +1,13 @@
-//! The playback device: one stereo f32 stream at 48 kHz through the C shim (csrc/ga_device.c).
+//! The playback device: one stereo f32 stream through the C shim (csrc/ga_device.c), opened at the
+//! output's native rate.
 //!
 //! Opening tries the real backends, then miniaudio's null backend; if even that fails, a plain
 //! thread stands in for the device ("no-device mode"), so every call still works and `frames`
-//! still counts. The device runs only while something plays: it starts on play()/song() and stops
-//! after [`IDLE_STOP_MS`] without a voice (a running stream keeps a Mac from idle sleep).
+//! still counts. The device runs only while something plays: it starts on play()/song()/track() and
+//! stops after [`IDLE_STOP_MS`] without a sounding voice (a running stream keeps a Mac from idle sleep).
+//!
+//! The rate is fixed by the first open: a device that will not start later is replaced by the null
+//! backend (or no-device mode) at that same rate, so voices made for it keep their pitch.
 
 use std::ffi::{c_int, c_uint, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -14,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use crate::mixer::Mixer;
 
-pub const DEVICE_RATE: u32 = 48000;
+/// The null backend's native rate, and the rate of no-device mode and of the tests' detached engine.
+pub const DEFAULT_RATE: u32 = 48000;
 /// Stop the device after this long without a voice.
 pub const IDLE_STOP_MS: u64 = 10_000;
 const HOUSEKEEPING_MS: u64 = 100;
@@ -143,17 +148,18 @@ struct Device {
 unsafe impl Send for Device {}
 
 impl Device {
-    fn open(shared: &Arc<Shared>, flags: c_int) -> Option<(Device, Backend, u32)> {
+    /// Opens at `rate`, or at the native rate when `rate` is 0.
+    fn open(shared: &Arc<Shared>, flags: c_int, rate: u32) -> Option<(Device, Backend, u32)> {
         let user = Arc::into_raw(Arc::clone(shared));
         let mut dev: *mut c_void = std::ptr::null_mut();
         let mut backend: c_int = 0;
-        let mut rate: c_uint = 0;
-        let r = unsafe { ga_open(flags, DEVICE_RATE, fill, user as *mut c_void, &mut dev, &mut backend, &mut rate) };
-        if r != 0 || dev.is_null() {
+        let mut got: c_uint = 0;
+        let r = unsafe { ga_open(flags, rate, fill, user as *mut c_void, &mut dev, &mut backend, &mut got) };
+        if r != 0 || dev.is_null() || got == 0 {
             unsafe { drop(Arc::from_raw(user)) };
             return None;
         }
-        Some((Device { dev, user }, Backend::from_code(backend), rate))
+        Some((Device { dev, user }, Backend::from_code(backend), got))
     }
 
     fn start(&self) -> bool {
@@ -189,14 +195,15 @@ struct Simulated {
 }
 
 impl Simulated {
-    fn spawn(shared: &Arc<Shared>) -> Simulated {
+    fn spawn(shared: &Arc<Shared>, rate: u32) -> Simulated {
         let running = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let (r, q, s) = (Arc::clone(&running), Arc::clone(&quit), Arc::clone(shared));
         let thread = std::thread::Builder::new()
             .name("game_audio-nodevice".into())
             .spawn(move || {
-                let chunk = (DEVICE_RATE / 100) as usize; // 10 ms
+                let rate = rate.max(1000);
+                let chunk = (rate / 100) as usize; // 10 ms
                 let mut buf = vec![0.0f32; chunk * 2];
                 let mut last = Instant::now();
                 let mut owed = 0.0f64;
@@ -208,7 +215,7 @@ impl Simulated {
                         owed = 0.0;
                         continue;
                     }
-                    owed += now.duration_since(last).as_secs_f64() * DEVICE_RATE as f64;
+                    owed += now.duration_since(last).as_secs_f64() * rate as f64;
                     last = now;
                     while owed >= chunk as f64 {
                         s.render(&mut buf, 2);
@@ -262,16 +269,19 @@ impl OutputState {
     }
 }
 
-fn open_sink(shared: &Arc<Shared>, flags: c_int) -> (Sink, Backend, u32) {
-    if let Some((d, b, r)) = Device::open(shared, flags) {
+/// Opens the device at `rate` (0: the native rate of whatever opens), else the null backend, else
+/// no-device mode.
+fn open_sink(shared: &Arc<Shared>, flags: c_int, rate: u32) -> (Sink, Backend, u32) {
+    if let Some((d, b, r)) = Device::open(shared, flags, rate) {
         return (Sink::Device(d), b, r);
     }
     if flags & SKIP_REAL == 0 {
-        if let Some((d, b, r)) = Device::open(shared, flags | SKIP_REAL) {
+        if let Some((d, b, r)) = Device::open(shared, flags | SKIP_REAL, rate) {
             return (Sink::Device(d), b, r);
         }
     }
-    (Sink::Simulated(Simulated::spawn(shared)), Backend::Null, DEVICE_RATE)
+    let rate = if rate == 0 { DEFAULT_RATE } else { rate };
+    (Sink::Simulated(Simulated::spawn(shared, rate)), Backend::Null, rate)
 }
 
 /// The device plus the housekeeping thread (keep-alive expiry, dropping finished voices, idle stop).
@@ -284,7 +294,7 @@ pub struct Output {
 
 impl Output {
     pub fn open(shared: &Arc<Shared>, flags: c_int) -> Output {
-        let (sink, backend, rate) = open_sink(shared, flags);
+        let (sink, backend, rate) = open_sink(shared, flags, 0);
         let state = Arc::new(std::sync::Mutex::new(OutputState { sink, backend, rate, idle_since: None }));
         let quit = Arc::new(AtomicBool::new(false));
         let (st, q, sh) = (Arc::clone(&state), Arc::clone(&quit), Arc::clone(shared));
@@ -327,12 +337,13 @@ impl Output {
         if ok {
             return;
         }
-        // The device would not start: close it, then the null backend, then no-device mode.
+        // The device would not start: close it, then the null backend, then no-device mode, all at
+        // the rate already reported.
         drop(std::mem::replace(&mut st.sink, Sink::Closed));
-        let (sink, backend, rate) = open_sink(shared, self.flags | SKIP_REAL);
+        let rate = st.rate;
+        let (sink, backend, _) = open_sink(shared, self.flags | SKIP_REAL, rate);
         st.sink = sink;
         st.backend = backend;
-        st.rate = rate;
         let ok = match &st.sink {
             Sink::Device(d) => d.start(),
             Sink::Simulated(s) => {
@@ -343,11 +354,10 @@ impl Output {
         };
         if !ok {
             drop(std::mem::replace(&mut st.sink, Sink::Closed));
-            let s = Simulated::spawn(shared);
+            let s = Simulated::spawn(shared, rate);
             s.running.store(true, Ordering::SeqCst);
             st.sink = Sink::Simulated(s);
             st.backend = Backend::Null;
-            st.rate = DEVICE_RATE;
         }
     }
 
@@ -361,11 +371,12 @@ fn housekeeping(state: &std::sync::Mutex<OutputState>, shared: &Shared) {
     // so a stop decided here can never strand a voice that was just started.
     let mut st = lock(state);
     let now = shared.clock.now_ms();
-    let active = {
+    let (active, trash) = {
         let mut m = lock(&shared.mixer);
         m.tick(now);
-        m.voices() > 0
+        (m.sounding() > 0, m.take_trash())
     };
+    drop(trash);
     if active {
         st.idle_since = None;
         return;
@@ -414,9 +425,10 @@ mod tests {
         let out = Output::open(&shared, 0);
         let b = out.backend();
         assert!(["coreaudio", "pulseaudio", "alsa", "null"].contains(&b.name()), "{b:?}");
-        assert_eq!(out.rate(), DEVICE_RATE);
+        let rate = out.rate();
+        assert!((8000..=384_000).contains(&rate), "native rate {rate}");
         assert!(frames_rise(&out, &shared), "the {} callback runs", b.name());
-        eprintln!("default backend on this machine: {}", b.name());
+        eprintln!("default backend on this machine: {} at {rate} Hz", b.name());
     }
 
     #[test]
@@ -425,6 +437,7 @@ mod tests {
         let shared = Arc::new(Shared::new(Clock::Real(Instant::now())));
         let out = Output::open(&shared, SKIP_REAL);
         assert_eq!(out.backend(), Backend::Null);
+        assert_eq!(out.rate(), DEFAULT_RATE, "the null backend's native rate");
         assert!(!out.started(), "opened, not started");
         assert!(frames_rise(&out, &shared));
         assert!(matches!(lock(&out.state).sink, Sink::Device(_)), "a miniaudio null device");
@@ -438,6 +451,19 @@ mod tests {
         assert_eq!(out.backend(), Backend::Null);
         assert!(matches!(lock(&out.state).sink, Sink::Simulated(_)));
         assert!(frames_rise(&out, &shared));
+    }
+
+    #[test]
+    fn fallbacks_keep_the_rate() {
+        // after the first open, the null backend and no-device mode come up at the rate in use
+        let shared = Arc::new(Shared::new(Clock::Real(Instant::now())));
+        let (sink, backend, rate) = open_sink(&shared, SKIP_REAL, 44100);
+        assert_eq!((backend, rate), (Backend::Null, 44100));
+        assert!(matches!(sink, Sink::Device(_)));
+        drop(sink);
+        let (sink, backend, rate) = open_sink(&shared, SKIP_REAL | SKIP_NULL, 44100);
+        assert_eq!((backend, rate), (Backend::Null, 44100));
+        assert!(matches!(sink, Sink::Simulated(_)));
     }
 
     #[test]

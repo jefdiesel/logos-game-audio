@@ -64,6 +64,10 @@ jobs:
           if readelf -d "$so" | grep -E 'libasound|libpulse|libjack'; then echo "links an audio library"; exit 1; fi
           # The dlopen names are in the binary.
           strings "$so" | grep -E '^libasound\.so|^libpulse\.so' | sort -u
+          # miniaudio, its decoders and stb_vorbis stay hidden inside the plugin (the macOS build still
+          # exports miniaudio's one global variable, ma_atomic_global_lock; it is listed, not failed).
+          nm -D --defined-only "$so" | grep -E ' ma_atomic_global_lock$' || true
+          if nm -D --defined-only "$so" | grep -E ' (ma_|drwav|drflac|drmp3|stb_vorbis)' | grep -v ' ma_atomic_global_lock$'; then echo "exports a bundled library's symbols"; exit 1; fi
 
       - uses: actions/upload-artifact@v4
         with:

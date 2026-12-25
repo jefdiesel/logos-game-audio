@@ -2,11 +2,11 @@
   "name": "game_audio",
   "display_name": "Game Audio",
   "author": "lns:names",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "core",
   "interface": "cdylib",
   "category": "games",
-  "description": "Sound for game pages in Basecamp: upload short mono PCM16 sounds, play effects and a looping song per client, mixed on one audio device (Core Audio, PulseAudio or ALSA, through miniaudio)",
+  "description": "Audio for any Basecamp app: upload PCM (s16/s24/f32, mono or stereo, 8-192 kHz) or WAV, FLAC, MP3 and Ogg Vorbis files, and play effects, a looping song and a seekable track per client, mixed at the output's native rate with a sinc resampler on one device (Core Audio, PulseAudio or ALSA, through miniaudio)",
   "main": "game_audio_plugin",
   "dependencies": [],
   "codegen": {

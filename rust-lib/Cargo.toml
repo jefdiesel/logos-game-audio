@@ -1,9 +1,9 @@
 [package]
 name = "game_audio_module"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-description = "Basecamp core module: sound output for QML game players (miniaudio device, a small mixer)"
+description = "Basecamp core module: audio for any Basecamp app (miniaudio device at the native rate, sinc resampler, WAV/FLAC/MP3/Vorbis decoding, a mixer with effects, songs and tracks)"
 build = "build.rs"
 
 # Standalone crate for logos-module-builder; the builder compiles it to a staticlib and links it
@@ -21,3 +21,7 @@ logos-rust-sdk = { path = "../logos-rust-sdk-src" }
 
 [build-dependencies]
 cc = "1"
+
+# The tests render a lot of audio through the resampler: build them optimised (overflow checks stay on).
+[profile.test]
+opt-level = 2
