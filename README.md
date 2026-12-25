@@ -90,38 +90,50 @@ JSON keys come out in sorted order, so compare parsed values rather than strings
 
 ## Examples
 
-From QML, an effect:
+Over Basecamp's IPC a reply arrives as a JSON string inside a JSON string, so parse it until it is
+an object:
 
 ```js
-logos.callModuleAsync("game_audio", "begin", ["mygame:jump", "22050"], function() {})
-// … append(id, base64 of the PCM16 bytes) in parts, then end(id) …
-logos.callModuleAsync("game_audio", "play", ["mygame:jump", "0.8"], function(reply) {})
+function parse(r) {
+    var v = r
+    for (var i = 0; i < 2 && typeof v === "string"; i++) v = JSON.parse(v)
+    return v
+}
+function call(m, args, cb) {
+    logos.callModuleAsync("game_audio", m, args, function(r) { if (cb) cb(parse(r)) }, 60000)
+}
 ```
 
-A music file, in parts of 196608 bytes (262144 base64 characters):
+An effect:
 
 ```js
-function uploadFile(id, bytes, done) {          // bytes: a Uint8Array of the .flac/.mp3/.ogg/.wav
-    var parts = [], step = 196608
-    for (var p = 0; p < bytes.length; p += step) parts.push(base64(bytes.subarray(p, p + step)))
+call("begin", ["mygame:jump", "22050"])
+// … call("append", ["mygame:jump", <base64 of little-endian PCM16>]) in parts, then end …
+call("end", ["mygame:jump"], function(r) { call("play", ["mygame:jump", "0.8"]) })
+```
+
+A music file. A ui_qml app cannot read files with XMLHttpRequest (Basecamp's sandbox blocks
+`file://` and the network), so the bytes come from another module, such as Storage, usually as
+base64 already. Send the base64 in slices of 262144 characters:
+
+```js
+function uploadFile(id, b64, done) {            // b64: the whole .flac/.mp3/.ogg/.wav as base64
+    var step = 262144                           // a multiple of 4, so each slice decodes alone
     call("beginFile", [id], function() {
-        (function next(i) {
-            if (i < parts.length) call("append", [id, parts[i]], function() { next(i + 1) })
-            else call("end", [id], done)    // done(reply): {"ok":true,"format":"mp3",...}
+        (function next(at) {
+            if (at < b64.length) call("append", [id, b64.substring(at, at + step)], function() { next(at + step) })
+            else call("end", [id], done)        // done(reply): {"ok":true,"format":"mp3",...}
         })(0)
     })
 }
-function call(m, args, cb) {
-    logos.callModuleAsync("game_audio", m, args, function(r) { cb(JSON.parse(r)) }, 60000)
-}
 
-uploadFile("player:song1", bytes, function(info) {
-    call("track", ["player:song1", "0"], function() {})
+uploadFile("player:song1", b64, function(info) {
+    if (info.ok) call("track", ["player:song1", "0"])
 })
 // later
-call("pause", ["player"], function() {})
-call("seek", ["player", "95.5"], function() {})
-call("resume", ["player"], function() {})
+call("pause", ["player"])
+call("seek", ["player", "95.5"])
+call("resume", ["player"])
 call("position", ["player"], function(p) { console.log(p.seconds + " / " + p.duration) })
 ```
 
