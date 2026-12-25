@@ -33,7 +33,7 @@ pub trait GameAudioModule: Send + 'static {
     fn begin(&mut self, id: String, rate: String) -> String;
     /// Starts uploading a PCM sound: rate "8000"-"192000", channels "1" or "2", format "s16", "s24" (packed) or "f32", little-endian and interleaved. Replaces an existing id and stops what played it. {"ok":true}
     fn begin2(&mut self, id: String, rate: String, channels: String, format: String) -> String;
-    /// Starts uploading a sound file (WAV, FLAC, MP3 or Ogg Vorbis; at most 256 MB): append its bytes, then end(). Replaces an existing id and stops what played it. {"ok":true}
+    /// Starts uploading a sound file (WAV, FLAC, MP3 or Ogg Vorbis; at most 256 MB, an MP3 at most 32 MB): append its bytes, then end(). Replaces an existing id and stops what played it. {"ok":true}
     fn beginFile(&mut self, id: String) -> String;
     /// Adds a base64 part (at most 262144 characters) to a begun sound: PCM samples {"ok":true,"samples":"<total so far>"}, or file bytes {"ok":true,"bytes":"<total so far>"}.
     fn append(&mut self, id: String, part: String) -> String;

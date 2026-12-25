@@ -340,6 +340,7 @@ fn the_limits_as_built() {
     assert_eq!(MAX_LOADED, 64 << 20);
     assert_eq!(MAX_SECONDS, 600);
     assert_eq!(MAX_FILE_BYTES, 256 << 20);
+    assert_eq!(MAX_MP3_BYTES, 32 << 20);
     assert_eq!(MAX_FILE_BYTES_ALL, 512 << 20);
     assert_eq!(MAX_PART_CHARS, 262_144);
     assert_eq!(crate::mixer::MAX_EFFECTS, 8);
@@ -995,6 +996,82 @@ fn file_and_stream_limits() {
     assert_eq!(e.track("a:f", "0")["ok"], true, "replacing a client's own stream is fine");
     e.stop_track("a");
     assert_eq!(e.track("c:f", "1")["ok"], true);
+}
+
+/// Appends `file` to a begun file upload in full-size parts; the last reply.
+fn append_all(e: &mut Engine, id: &str, file: &[u8]) -> Value {
+    let mut r = json!(null);
+    for p in file.chunks(196_608) {
+        r = e.append(id, &b64::encode(p));
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    r
+}
+
+#[test]
+fn mp3_files_over_32_mb_are_refused() {
+    // as built: an MP3 of exactly 32 MB is taken and ends; one more byte is refused and not added
+    let mut e = streaming();
+    let mut file = MP3_44.to_vec();
+    file.resize(MAX_MP3_BYTES, 0);
+    e.begin_file("a:big");
+    assert_eq!(append_all(&mut e, "a:big", &file)["bytes"], MAX_MP3_BYTES.to_string());
+    assert_eq!(e.append("a:big", &b64::encode(&[0])), json!({"ok": false, "why": "MP3 files over 32 MB are refused"}));
+    assert_eq!(e.append("a:big", "")["bytes"], MAX_MP3_BYTES.to_string(), "the refused byte was not added");
+    assert_eq!(s(&e.status(), "loadedBytes"), MAX_MP3_BYTES.to_string());
+    assert_eq!(s(&e.end("a:big"), "format"), "mp3");
+    // other formats keep the 256 MB limit
+    let mut flac = FLAC48.to_vec();
+    flac.resize(MAX_MP3_BYTES + 1, 0);
+    e.begin_file("b:flac");
+    assert_eq!(append_all(&mut e, "b:flac", &flac)["bytes"], (MAX_MP3_BYTES + 1).to_string());
+
+    // with the limit shrunk to 1 MB: tagged and bare MP3s, in parts or with a short first part
+    let mut e = streaming();
+    e.set_limits(Limits { mp3_bytes: 1 << 20, memory_seconds: 0.0, ..Limits::default() });
+    let over = json!({"ok": false, "why": "MP3 files over 1 MB are refused"});
+    let bare = &MP3_22[45..];
+    assert_eq!(sniff(bare), Ok(Format::Mp3), "MP3_22 without its ID3 tag");
+    for (id, mp3) in [("a:tagged", MP3_22), ("a:bare", bare)] {
+        let mut file = mp3.to_vec();
+        file.resize(1 << 20, 0);
+        e.begin_file(id);
+        append_all(&mut e, id, &file);
+        assert_eq!(e.append(id, &b64::encode(&[0; 7])), over, "{id}");
+        assert_eq!(e.append(id, "")["bytes"], (1 << 20).to_string(), "{id}");
+        // the part that crosses the limit is the first one, or follows a head too short to sniff
+        e.begin_file(id);
+        assert_eq!(e.append(id, &b64::encode(&file[..196_607])), json!({"ok": true, "bytes": "196607"}));
+        e.begin_file(id);
+        assert_eq!(e.append(id, &b64::encode(&file[..3]))["ok"], true);
+        assert_eq!(e.append(id, &b64::encode(&file[3..196_608]))["ok"], true);
+        // (a limit under one part, below 1 MB: the reply's figure is 0 then)
+        let mut small = Limits { mp3_bytes: 100_000, memory_seconds: 0.0, ..Limits::default() };
+        e.set_limits(small);
+        e.begin_file(id);
+        let r = e.append(id, &b64::encode(&file[..150_000]));
+        assert!(r["ok"] == false && s(&r, "why").starts_with("MP3 files over"), "{id} {r}");
+        e.begin_file(id);
+        assert_eq!(e.append(id, &b64::encode(&file[..3]))["ok"], true, "a 3-byte head is not sniffed yet");
+        let r = e.append(id, &b64::encode(&file[3..150_000]));
+        assert!(r["ok"] == false && s(&r, "why").starts_with("MP3 files over"), "{id} {r}");
+        assert_eq!(e.append(id, "")["bytes"], "3");
+        small.mp3_bytes = 1 << 20;
+        e.set_limits(small);
+    }
+    assert_eq!(s(&e.status(), "loadedBytes"), "6", "each id holds only its 3-byte head");
+    // WAV, FLAC, Ogg Vorbis and unknown bytes go past it
+    let pcm: Vec<f32> = (0..600_000).map(|i| ((i % 100) as f32 - 50.0) / 100.0).collect();
+    for (id, mut file) in [
+        ("b:wav", wav(48000, 1, 16, &pcm)),
+        ("b:flac", FLAC48.to_vec()),
+        ("b:ogg", OGG44.to_vec()),
+        ("b:junk", vec![0x55; 10]),
+    ] {
+        file.resize(file.len().max(2 << 20), 0);
+        e.begin_file(id);
+        assert_eq!(append_all(&mut e, id, &file)["bytes"], file.len().to_string(), "{id}");
+    }
 }
 
 /// A deterministic xorshift.

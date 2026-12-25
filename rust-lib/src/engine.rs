@@ -30,6 +30,9 @@ pub const MIN_RATE: u32 = 8000;
 pub const MAX_RATE: u32 = 192_000;
 /// One file, in bytes (256 MB).
 pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+/// One MP3 file, in bytes (32 MB). dr_mp3 resets its decoder at each damaged frame, so a hostile MP3
+/// of tiny free-format frames costs end() far more time a byte than any other file.
+pub const MAX_MP3_BYTES: usize = 32 * 1024 * 1024;
 /// Compressed file bytes in memory in all (512 MB).
 pub const MAX_FILE_BYTES_ALL: usize = 512 * 1024 * 1024;
 /// Files this long or shorter are decoded into memory at end().
@@ -52,6 +55,7 @@ pub const FORMATS: [&str; 7] = ["s16", "s24", "f32", "wav", "flac", "mp3", "vorb
 pub struct Limits {
     pub loaded: usize,
     pub file_bytes: usize,
+    pub mp3_bytes: usize,
     pub file_bytes_all: usize,
     pub memory_seconds: f64,
     pub streams: usize,
@@ -62,6 +66,7 @@ impl Default for Limits {
         Limits {
             loaded: MAX_LOADED,
             file_bytes: MAX_FILE_BYTES,
+            mp3_bytes: MAX_MP3_BYTES,
             file_bytes_all: MAX_FILE_BYTES_ALL,
             memory_seconds: MEMORY_SECONDS,
             streams: MAX_STREAMS,
@@ -230,6 +235,14 @@ fn parse_seconds(s: &str) -> Option<f64> {
         return None;
     }
     s.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0)
+}
+
+/// Whether a file upload is an MP3, from its first bytes: `v` so far, then `more`. This is the
+/// sniff() that end() decides by; a head too short for it (an ID3 tag needs 10 bytes) is read
+/// together with the new part.
+fn is_mp3(v: &[u8], more: &[u8]) -> bool {
+    let head = if v.len() >= 4096 { sniff(v) } else { sniff(&[v, more].concat()) };
+    head == Ok(Format::Mp3)
 }
 
 fn secs(frames: u64, rate: u32) -> String {
@@ -435,6 +448,9 @@ impl Engine {
                 };
                 if v.len() + bytes.len() > limits.file_bytes {
                     return fail(&format!("file too big (at most {} bytes)", limits.file_bytes));
+                }
+                if v.len() + bytes.len() > limits.mp3_bytes && is_mp3(v, &bytes) {
+                    return fail(&format!("MP3 files over {} MB are refused", limits.mp3_bytes >> 20));
                 }
                 if *loaded_bytes + bytes.len() > limits.file_bytes_all {
                     return fail(&format!("too many file bytes loaded ({} in all)", limits.file_bytes_all));

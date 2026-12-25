@@ -152,15 +152,17 @@ little-endian float32 frames (L, R, L, R …).
 | PCM held, in all | 64M samples (64 × 2^20, 256 MB as float) | `too much loaded (67108864 samples in all)` |
 | One PCM sound | 10 minutes at its own rate | `sound too long (at most 10 minutes at its rate)` |
 | One file | 256 MB | `file too big (at most 268435456 bytes)` |
+| One MP3 file | 32 MB | `MP3 files over 32 MB are refused` |
 | File bytes held, in all | 512 MB | `too many file bytes loaded (536870912 in all)` |
 | Rates | 8000-192000 Hz (PCM and files) | `bad rate (8000 to 192000)`, `unsupported rate …` |
 | Effects | 8 a client, 64 in all | the oldest effect is replaced |
 | Files streaming at once | 16 songs and tracks in all | `too many files playing (16 songs and tracks in all)` |
 
 - A file of 30 s or less is held decoded, and counts against the PCM limit.
-- `end()` takes time in proportion to the file. A hostile 256 MB MP3 made of tiny damaged
-  free-format frames takes about 20 s (dr_mp3 resets its decoder at each one); a real 256 MB MP3
-  takes under 1 s. Measured on an M4 Mac.
+- `end()` takes time in proportion to the file. The slowest is a hostile MP3 made of tiny damaged
+  free-format frames (dr_mp3 resets its decoder at each one): 256 MB of it held `end()` about 20 s,
+  so an MP3 is refused past 32 MB, where the same file takes about 1.6 s. Other formats keep the
+  256 MB limit. Measured on M4 Macs.
 - Refusals change nothing: a part that would pass a limit is not added.
 - `unload(client)` frees the client's share.
 

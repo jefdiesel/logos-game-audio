@@ -52,3 +52,8 @@ By reading the code while writing the harness (cargo tests `absurd_lengths_do_no
 - The module: a file with no length in its header was measured by decoding all of it, and a few
   hundred KB of FLAC silence holds hours (over 2 minutes in `end()` for 2 MB). Measuring now stops
   at 67108864 samples.
+
+By the hand checks of big files:
+
+- The module: a hostile MP3 of tiny damaged free-format frames held `end()` about 20 s at 256 MB.
+  An MP3 is now refused past 32 MB (cargo test `mp3_files_over_32_mb_are_refused`).
