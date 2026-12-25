@@ -1,0 +1,65 @@
+# The fuzz harness of game_audio (see README.md). Standalone: it compiles the module's own sources
+# (../rust-lib/src) and C side (../rust-lib/csrc) itself, the C under AddressSanitizer and
+# UndefinedBehaviorSanitizer with libFuzzer coverage.
+[package]
+name = "game_audio_fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[[bin]]
+name = "file_wav"
+path = "fuzz_targets/file_wav.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_flac"
+path = "fuzz_targets/file_flac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_mp3"
+path = "fuzz_targets/file_mp3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_vorbis"
+path = "fuzz_targets/file_vorbis.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pcm"
+path = "fuzz_targets/pcm.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1

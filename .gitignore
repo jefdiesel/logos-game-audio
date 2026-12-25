@@ -2,3 +2,6 @@
 /rust-lib/generated/
 /logos-rust-sdk-src
 /result*
+/fuzz/out/
+/fuzz/target/
+/fuzz/Cargo.lock

@@ -1,0 +1,13 @@
+# FLAC: the stream marker, frame syncs, metadata block headers, Ogg FLAC
+"fLaC"
+"\xff\xf8"
+"\xff\xf9"
+"\x00\x00\x00\x22"
+"\x80\x00\x00\x22"
+"\x03"
+"\x04"
+"\x06"
+"\x84"
+"\xff\xff\xff\xff\xff\xff\xff\xff"
+"OggS"
+"\x7fFLAC"

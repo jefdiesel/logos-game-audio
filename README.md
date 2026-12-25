@@ -200,6 +200,9 @@ cargo test --manifest-path rust-lib/Cargo.toml
 The test files in `rust-lib/testdata/` are short synthetic tones made with ffmpeg, and four damaged
 files from the fuzz harness. The tests print the resampler measurements (`-- --nocapture`).
 
+`fuzz/` holds a fuzz harness for the decoders and the upload calls, with AddressSanitizer and
+UBSan on the C side; see `fuzz/README.md`.
+
 ## Third-party code
 
 - `rust-lib/miniaudio/miniaudio.h` is miniaudio 0.11.26 by David Reid, under public domain
