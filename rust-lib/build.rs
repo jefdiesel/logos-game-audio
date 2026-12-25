@@ -26,6 +26,12 @@ fn main() {
         .include("miniaudio")
         .include("stb_vorbis")
         .warnings(false)
+        // Hide every C definition, not only the MA_API ones (unlike the visibility pragma, the flag
+        // leaves the extern declarations of libc functions alone), and make miniaudio's global
+        // spinlock (ma_atomic_global_lock, defined without MA_API) a plain definition rather than a
+        // common symbol. Plain .flag(): flag_if_supported's probe fails in the nix build and drops them.
+        .flag("-fvisibility=hidden")
+        .flag("-fno-common")
         .opt_level(2);
     build.compile("ga_device");
 

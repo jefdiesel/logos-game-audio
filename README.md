@@ -192,5 +192,4 @@ the resampler measurements (`-- --nocapture`).
 - `rust-lib/stb_vorbis/stb_vorbis.c` is stb_vorbis 1.25 by Sean Barrett, unmodified, under MIT or
   public domain (Unlicense), your choice; see `rust-lib/stb_vorbis/LICENSE`. miniaudio uses it to
   decode Ogg Vorbis.
-- None of their functions are exported from the module. One miniaudio variable,
-  `ma_atomic_global_lock`, is still exported on macOS, as it was in 0.1.
+- None of their symbols are exported from the module.
